@@ -4,8 +4,10 @@ from math import gcd, isqrt
 # Deterministic Miller-Rabin bases for n < 2^64.
 _BASES = (2, 325, 9375, 28178, 450775, 9780504, 1795265022)
 
-# Small primes for trial division (sieve to 1000 at import; ~microseconds).
-def _small_primes(limit=100):
+# Small primes for trial division. Limit 200 beat 30/47/100/1000 on the
+# public examples: it strips the 101..200 factors smooth/mixed numbers
+# often carry (saving a Miller-Rabin + rho round) for 21 extra mod tests.
+def _small_primes(limit=200):
     sieve = bytearray(b"\x01") * (limit + 1)
     sieve[0:2] = b"\x00\x00"
     for i in range(2, isqrt(limit) + 1):
@@ -19,16 +21,16 @@ _SMALL = _small_primes()
 def _is_prime(n):
     if n < 2:
         return False
-    for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37):
-        if n % p == 0:
-            return n == p
+    # No small-prime precheck: every caller passes a number whose prime
+    # factors are all > 200 (trial division stripped the rest, and rho
+    # splits / square roots only inherit those factors), so the precheck
+    # could never fire. The 7-base test alone decides all n < 2^64.
     d = n - 1
     s = (d & -d).bit_length() - 1
     d >>= s
-    for a in _BASES:
-        a %= n
-        if a == 0:
-            continue
+    # Above the largest base, a % n is always a itself; skip the mod.
+    bases = _BASES if n > 1795265022 else [a % n for a in _BASES if a % n]
+    for a in bases:
         x = pow(a, d, n)
         if x == 1 or x == n - 1:
             continue
@@ -65,9 +67,32 @@ def _pollard(n):
             while k < r and g == 1:
                 ys = y
                 lim = m if m < r - k else r - k
-                for _ in range(lim):
+                # Unrolled batch: fold 8 differences into q with a single
+                # mod (the product stays under ~500 bits, so the C-level
+                # multiply beats 7 extra Python-level mod operations;
+                # deferring the mod over the whole 128 batch was slower).
+                while lim >= 8:
+                    y = (y * y + c) % n
+                    d1 = x - y
+                    y = (y * y + c) % n
+                    d2 = x - y
+                    y = (y * y + c) % n
+                    d3 = x - y
+                    y = (y * y + c) % n
+                    d4 = x - y
+                    y = (y * y + c) % n
+                    d5 = x - y
+                    y = (y * y + c) % n
+                    d6 = x - y
+                    y = (y * y + c) % n
+                    d7 = x - y
+                    y = (y * y + c) % n
+                    q = q * d1 * d2 * d3 * d4 * d5 * d6 * d7 * (x - y) % n
+                    lim -= 8
+                while lim:
                     y = (y * y + c) % n
                     q = (q * (x - y)) % n
+                    lim -= 1
                 g = gcd(q, n)
                 k += m
             r <<= 1
